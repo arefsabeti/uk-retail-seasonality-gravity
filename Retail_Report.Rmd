@@ -1,0 +1,386 @@
+---
+title: "Seasonality, Structural Breaks, and Market Potential in International Online Retail"
+subtitle: "An Event-Study and Gravity Model Analysis of UK Cross-Border Sales (2010–2011)"
+author: "Aref Sabeti"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  html_document:
+    theme: flatly
+    toc: true
+    toc_float: true
+    code_folding: hide
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  dpi = 300
+)
+
+library(tidyverse)
+library(lubridate)
+library(scales)
+library(WDI)
+library(countrycode)
+library(ggrepel)
+library(knitr)
+
+# Load cleaned dataset and geospatial tables prepared in the preprocessing pipeline
+load("retail_analysis_objects.RData")
+```
+
+## 1. Executive Summary & Project Objectives
+
+This project evaluates cross-border revenue dynamics for a UK-based online retail wholesaler using the **Online Retail II** transaction dataset (2010–2011), enriched with **geospatial distance from London** and **2010 World Bank macroeconomic indicators** (GDP per capita and population).
+
+The analysis addresses three core business questions:
+
+1. **Seasonal Dependence:** How severely does revenue contract after Christmas across major international markets once calendar-length bias is removed?
+2. **Structural Breaks & Customer Mix:** Which markets exhibit classic holiday-driven retail (B2C) cliffs versus resilient or counter-cyclical wholesale (B2B) demand?
+3. **Macroeconomic Drivers & Untapped Potential:** How much of international revenue is explained by distance, wealth, and population—and which countries represent the highest-return targets for marketing expansion?
+
+---
+
+## 2. Methodology: Removing Calendar-Length Bias
+
+A common pitfall in retail seasonality studies is comparing unequal calendar spans (e.g., comparing 9 pre-holiday months against 3 post-holiday months). To guarantee an apples-to-apples comparison, this study constructs **two strictly equal 85-day windows** centered on Christmas Day:
+
+* **Pre-Christmas Window:** October 1, 2010 – December 24, 2010 (85 days)
+* **Post-Christmas Window:** December 25, 2010 – March 19, 2011 (85 days)
+
+Because the domestic **United Kingdom** market accounts for the vast majority of sales and would compress international markets on a linear axis, the UK is reported explicitly as a domestic benchmark while international markets are analyzed on an undistorted linear scale.
+
+---
+
+## 3. Pre- vs. Post-Christmas Revenue Comparison (Top 15 Markets)
+
+### Goal
+Rank the top 14 international markets by total revenue across the 170-day winter window and measure the exact percentage shift in sales immediately following December 25, alongside the UK domestic benchmark.
+
+```{r plot1-dumbbell, fig.width=12, fig.height=7.5}
+uk_stats <- Retail_clean %>%
+  filter(Country == "United Kingdom",
+         as.Date(InvoiceDate) >= as.Date("2010-10-01"),
+         as.Date(InvoiceDate) <= as.Date("2011-03-19")) %>%
+  mutate(Period = ifelse(as.Date(InvoiceDate) <= as.Date("2010-12-24"), "Before", "After")) %>%
+  group_by(Period) %>%
+  summarise(Rev = round(sum(Total_Revenue), 0), .groups = "drop") %>%
+  pivot_wider(names_from = Period, values_from = Rev)
+
+dumbbell_rev <- Retail_clean %>%
+  filter(Country != "United Kingdom",
+         Country != "Unspecified",
+         as.Date(InvoiceDate) >= as.Date("2010-10-01"),
+         as.Date(InvoiceDate) <= as.Date("2011-03-19")) %>%
+  mutate(Period = ifelse(as.Date(InvoiceDate) <= as.Date("2010-12-24"), "Before", "After")) %>%
+  group_by(Country, Period) %>%
+  summarise(Rev = sum(Total_Revenue), .groups = "drop") %>%
+  pivot_wider(names_from = Period, values_from = Rev, values_fill = 0) %>%
+  mutate(
+    Total = Before + After,
+    Diff_Pct = ifelse(Before == 0, NA, round(((After - Before) / Before) * 100, 0)),
+    Label = ifelse(is.na(Diff_Pct), "New", paste0(ifelse(Diff_Pct >= 0, "+", ""), Diff_Pct, "%"))
+  ) %>%
+  slice_max(Total, n = 14) %>%
+  mutate(Country = reorder(Country, Total))
+
+ggplot(dumbbell_rev, aes(y = Country)) +
+  geom_segment(aes(x = Before, xend = After, yend = Country), color = "gray75", linewidth = 1.8) +
+  geom_point(aes(x = Before, color = "Before Christmas (Oct 1 - Dec 24)"), size = 4) +
+  geom_point(aes(x = After, color = "After Christmas (Dec 25 - Mar 19)"), size = 4) +
+  geom_text(
+    aes(x = pmax(Before, After), label = Label),
+    hjust = -0.3, size = 3.3, fontface = "bold",
+    color = ifelse(dumbbell_rev$After >= dumbbell_rev$Before, "#1F77B4", "#D62728")
+  ) +
+  scale_color_manual(
+    values = c("Before Christmas (Oct 1 - Dec 24)" = "#D62728",
+               "After Christmas (Dec 25 - Mar 19)" = "#1F77B4"),
+    breaks = c("Before Christmas (Oct 1 - Dec 24)", "After Christmas (Dec 25 - Mar 19)")
+  ) +
+  scale_x_continuous(labels = scales::comma, expand = expansion(mult = c(0.04, 0.15))) +
+  labs(
+    title = "Top 14 International Markets: Revenue Before vs. After Christmas",
+    subtitle = paste0(
+      "Equal 85-day windows | UK (Domestic, excluded for scale): £",
+      scales::comma(uk_stats$Before), " before -> £",
+      scales::comma(uk_stats$After), " after (",
+      round(((uk_stats$After - uk_stats$Before) / uk_stats$Before) * 100, 0), "%)"
+    ),
+    x = "Total Revenue (£)",
+    y = NULL,
+    color = NULL
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(color = "gray35", size = 10),
+    panel.grid.major.y = element_line(color = "gray92"),
+    panel.grid.minor = element_blank(),
+    axis.text.y = element_text(face = "bold", size = 10.5)
+  )
+```
+
+### Key Findings
+* **Widespread Post-Holiday Contraction:** 14 of the top 15 markets experience sharp declines after December 25, led by the domestic **UK market (-62%)** and steep drops in **Norway (-86%)**, **Switzerland (-69%)**, **Japan (-56%)**, **Italy (-55%)**, and **Germany (-52%)**.
+* **B2B Resilience in the Netherlands (-19%):** Although Germany outsells the Netherlands prior to Christmas, Germany loses more than half of its revenue afterward while the Netherlands retains most of its volume and overtakes Germany in Q1—pointing to recurring wholesale accounts rather than purely seasonal gifting.
+* **Counter-Cyclical Surge in Australia (+78%):** Australia is the sole major market to expand after Christmas, reflecting Southern Hemisphere seasonality and bulk wholesale ordering in early 2011.
+
+---
+
+## 4. Regime Change & Revenue Accumulation Speed (10 Key Markets)
+
+### Goal
+Move beyond aggregate totals to inspect **weekly dynamics** across 10 representative markets—7 Christmas-centric markets ordered by distance from London and 3 non-Christmas markets (Israel, UAE, Japan). Two complementary lenses are used:
+
+1. **Cumulative Revenue Slope:** Smooths weekly noise so any structural slowdown after December 25 appears immediately as a kink (flattening slope).
+2. **Weekly Growth vs. Baseline (%):** Measures each week against that country's own Jan–Oct 2010 normal baseline (`0%` reference line) to separate genuine holiday surges from normal order volatility.
+
+```{r plot2-cumulative, fig.width=15, fig.height=8}
+selected_10 <- c("United Kingdom", "EIRE", "France", "Netherlands", "Germany",
+                 "Spain", "Australia", "Israel", "United Arab Emirates", "Japan")
+
+top10_metrics <- Retail_clean %>%
+  filter(Country %in% selected_10,
+         InvoiceDate >= ymd("2010-10-01"),
+         InvoiceDate <= ymd("2011-03-31")) %>%
+  mutate(Week = as.Date(floor_date(InvoiceDate, "week"))) %>%
+  group_by(Country, Week) %>%
+  summarise(Weekly_Qty = sum(Quantity), Weekly_Rev = sum(Total_Revenue), .groups = "drop") %>%
+  arrange(Country, Week) %>%
+  group_by(Country) %>%
+  mutate(Cum_Rev = cumsum(Weekly_Rev)) %>%
+  ungroup() %>%
+  left_join(country_with_distance %>% select(Country, Distance_km), by = "Country") %>%
+  mutate(
+    Distance_km = ifelse(Country == "United Kingdom", 0, Distance_km),
+    Period = factor(ifelse(Week <= as.Date("2010-12-24"), "Before Christmas", "After Christmas"),
+                    levels = c("Before Christmas", "After Christmas")),
+    Culture = ifelse(Country %in% c("Israel", "United Arab Emirates", "Japan"), "Non-Christmas", "Christmas"),
+    Short_Name = case_when(
+      Country == "United Kingdom" ~ "UK",
+      Country == "United Arab Emirates" ~ "UAE",
+      TRUE ~ Country
+    ),
+    Panel_Label = paste0(Short_Name, " (", Distance_km, " km)\n", Culture),
+    Panel_Label = reorder(Panel_Label, ifelse(Culture == "Non-Christmas", Distance_km + 100000, Distance_km))
+  )
+
+ggplot(top10_metrics, aes(x = Week, y = Cum_Rev)) +
+  geom_vline(xintercept = as.Date("2010-12-25"), linetype = "dashed", color = "#222222", linewidth = 0.7) +
+  geom_line(aes(group = 1), color = "gray65", linewidth = 0.8) +
+  geom_point(aes(color = Period), size = 1.8, alpha = 0.9) +
+  geom_smooth(aes(color = Period), method = "lm", se = FALSE, linewidth = 1.1) +
+  facet_wrap(~ Panel_Label, scales = "free_y", ncol = 5) +
+  scale_color_manual(values = c("Before Christmas" = "#D62728", "After Christmas" = "#1F77B4")) +
+  scale_x_date(date_breaks = "2 months", date_labels = "%b") +
+  scale_y_continuous(labels = scales::comma) +
+  labs(
+    title = "Cumulative Sales Revenue (£) Before vs. After Christmas (Oct 2010 - Mar 2011)",
+    subtitle = "Slope captures speed of revenue accumulation | Dashed line = Christmas (Dec 25) | Ordered by culture & distance",
+    x = NULL,
+    y = "Cumulative Revenue (£)",
+    color = "Period"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(color = "gray35", size = 10),
+    strip.background = element_rect(fill = "#EDF0F5", color = NA),
+    strip.text = element_text(face = "bold", size = 9),
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r plot3-regime-change, fig.width=15, fig.height=8}
+top10_growth <- Retail_clean %>%
+  filter(Country %in% selected_10,
+         InvoiceDate >= ymd("2010-10-01"),
+         InvoiceDate <= ymd("2011-03-31")) %>%
+  mutate(Week = as.Date(floor_date(InvoiceDate, "week"))) %>%
+  group_by(Country, Week) %>%
+  summarise(Weekly_Rev = sum(Total_Revenue), .groups = "drop") %>%
+  left_join(baseline_all, by = "Country") %>%
+  left_join(country_with_distance %>% select(Country, Distance_km), by = "Country") %>%
+  mutate(
+    Distance_km = ifelse(Country == "United Kingdom", 0, Distance_km),
+    Growth_Pct = round(((Weekly_Rev - Baseline_Weekly_Rev) / Baseline_Weekly_Rev) * 100, 1),
+    Period = factor(ifelse(Week <= as.Date("2010-12-24"), "Before Christmas", "After Christmas"),
+                    levels = c("Before Christmas", "After Christmas")),
+    Culture = ifelse(Country %in% c("Israel", "United Arab Emirates", "Japan"), "Non-Christmas", "Christmas"),
+    Short_Name = case_when(
+      Country == "United Kingdom" ~ "UK",
+      Country == "United Arab Emirates" ~ "UAE",
+      TRUE ~ Country
+    ),
+    Panel_Label = paste0(Short_Name, " (", Distance_km, " km)\n", Culture),
+    Panel_Label = reorder(Panel_Label, ifelse(Culture == "Non-Christmas", Distance_km + 100000, Distance_km))
+  )
+
+ggplot(top10_growth, aes(x = Week, y = Growth_Pct)) +
+  geom_hline(yintercept = 0, linetype = "dotted", color = "gray55") +
+  geom_vline(xintercept = as.Date("2010-12-25"), linetype = "dashed", color = "#222222", linewidth = 0.7) +
+  geom_line(aes(group = 1), color = "gray72", linewidth = 0.6) +
+  geom_point(aes(color = Period), size = 1.8, alpha = 0.85) +
+  geom_smooth(aes(color = Period), method = "lm", se = FALSE, linewidth = 1.2) +
+  facet_wrap(~ Panel_Label, scales = "free_y", ncol = 5) +
+  scale_color_manual(values = c("Before Christmas" = "#D62728", "After Christmas" = "#1F77B4")) +
+  scale_x_date(date_breaks = "2 months", date_labels = "%b") +
+  labs(
+    title = "Pre- vs. Post-Christmas Weekly Sales Growth Across 10 Markets (Oct 2010 - Mar 2011)",
+    subtitle = "Weekly % change vs. Jan-Oct 2010 baseline | Dashed line = Christmas (Dec 25) | Ordered by culture & distance",
+    x = NULL,
+    y = "Weekly Sales Growth Rate (%)",
+    color = "Period"
+  ) +
+  theme_minimal(base_size = 11) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold", size = 14),
+    plot.subtitle = element_text(color = "gray35", size = 10),
+    strip.background = element_rect(fill = "#EDF0F5", color = NA),
+    strip.text = element_text(face = "bold", size = 9),
+    panel.grid.minor = element_blank()
+  )
+```
+
+### Key Findings
+* **Clear Structural Breaks:** In the cumulative panel, **UK, France, EIRE, Germany, and Spain** display a sharp elbow right at December 25 where revenue accumulation visibly decelerates. By contrast, the **Netherlands** maintains an almost constant slope across both periods, and **Australia** accelerates after Christmas.
+* **Early Ordering vs. Last-Minute Buying:** While **UK and Germany** build steadily toward a late-December peak, **EIRE and Spain** peak earlier in October–November (causing a downward-sloping red pre-Christmas trend), consistent with earlier wholesale restocking for cross-border shipping lead times.
+* **Cultural Contrast:** **Israel** remains strictly below its baseline throughout the holiday window and **UAE** exhibits sparse activity, confirming minimal Christmas sensitivity—whereas **Japan** displays a sharp end-of-year commercial spike followed by a steep drop.
+
+---
+
+## 5. Econometric Analysis: Gravity Model of International Revenue
+
+### Goal
+Quantify how macroeconomic fundamentals explain cross-country sales variation and identify under-penetrated markets with the strongest growth potential.
+
+Following the standard **Gravity Model of International Trade**, we estimate a cross-sectional log-log OLS specification across all **34 international markets** (excluding the domestic UK market) using 2010 World Bank data:
+
+$$\ln(\text{Revenue}_i) = \beta_0 + \beta_1 \ln(\text{Distance}_i) + \beta_2 \ln(\text{GDP per capita}_i) + \beta_3 \ln(\text{Population}_i) + \varepsilon_i$$
+
+Because the data are heavily right-skewed across countries of vastly different sizes, the log-log specification mitigates heteroskedasticity, prevents extreme leverage from populous or distant outliers, ensures strictly positive revenue predictions, and yields direct **elasticity** interpretations.
+
+```{r gravity-model}
+# Re-fetch World Bank 2010 indicators automatically only if not already cached
+if (!exists("wb_2010")) {
+  wb_2010 <- WDI(indicator = c(GDP_pc = "NY.GDP.PCAP.CD", Pop = "SP.POP.TOTL"),
+                 start = 2010, end = 2010) %>%
+    filter(!is.na(iso2c)) %>%
+    distinct(iso2c, .keep_all = TRUE) %>%
+    select(iso2c, GDP_pc, Pop)
+}
+
+gravity_data <- country_with_distance %>%
+  filter(Country != "United Kingdom",
+         !is.na(Distance_km), Distance_km > 0, Total_Revenue > 0) %>%
+  mutate(
+    clean_name = case_when(
+      Country == "EIRE" ~ "Ireland",
+      Country == "RSA" ~ "South Africa",
+      Country == "Korea" ~ "South Korea",
+      TRUE ~ Country
+    ),
+    iso2c = countrycode(clean_name, "country.name", "iso2c", warn = FALSE)
+  ) %>%
+  left_join(wb_2010, by = "iso2c") %>%
+  filter(!is.na(GDP_pc), !is.na(Pop))
+
+gravity_model <- lm(log(Total_Revenue) ~ log(Distance_km) + log(GDP_pc) + log(Pop),
+                    data = gravity_data)
+
+reg_sum <- summary(gravity_model)
+
+coef_tbl <- as.data.frame(reg_sum$coefficients) %>%
+  tibble::rownames_to_column("Variable") %>%
+  mutate(
+    Variable = case_when(
+      Variable == "(Intercept)" ~ "Intercept",
+      Variable == "log(Distance_km)" ~ "Log Distance from London (km)",
+      Variable == "log(GDP_pc)" ~ "Log GDP per Capita (2010, USD)",
+      Variable == "log(Pop)" ~ "Log Population (2010)",
+      TRUE ~ Variable
+    ),
+    Estimate = round(Estimate, 4),
+    `Std. Error` = round(`Std. Error`, 4),
+    `t value` = round(`t value`, 3),
+    `p-value` = ifelse(`Pr(>|t|)` < 0.001, "< 0.001 ***",
+                ifelse(`Pr(>|t|)` < 0.01, paste0(round(`Pr(>|t|)`, 4), " **"),
+                ifelse(`Pr(>|t|)` < 0.05, paste0(round(`Pr(>|t|)`, 4), " *"),
+                       as.character(round(`Pr(>|t|)`, 4)))))
+  ) %>%
+  select(Variable, Estimate, `Std. Error`, `t value`, `p-value`)
+
+kable(
+  coef_tbl,
+  align = c("l", "r", "r", "r", "r"),
+  caption = paste0(
+    "OLS Gravity Model of International Retail Revenue (N = ", nrow(gravity_data),
+    " | R² = ", round(reg_sum$r.squared, 4),
+    " | Adj. R² = ", round(reg_sum$adj.r.squared, 4),
+    " | F-stat = ", round(reg_sum$fstatistic[1], 2), ")"
+  )
+)
+```
+
+### Interpretation of Elasticities
+* **Model Fit:** Just three macroeconomic predictors explain **64.35%** of the cross-country variation in international revenue (`Adjusted R² = 0.6078`, overall $p < 0.001$).
+* **Distance Elasticity ($\hat{\beta}_1 = -0.92$, $p < 0.001$):** A 10% increase in distance from London is associated with an average **9.2% decline** in revenue—closely matching canonical gravity-model benchmarks in international trade literature.
+* **Income Elasticity ($\hat{\beta}_2 = +1.16$, $p < 0.001$):** A 10% increase in destination GDP per capita is associated with an **11.6% increase** in revenue. An elasticity exceeding 1 indicates that the retailer's giftware and home-decor catalog behaves as a **discretionary/luxury good**, strongly sensitive to purchasing power.
+* **Population Elasticity ($\hat{\beta}_3 = +0.28$, $p = 0.024$):** Market size has a statistically significant positive effect, though far smaller than proximity and purchasing power.
+
+### Market Opportunity Map (Actual vs. Predicted Revenue)
+
+```{r plot4-gravity-map, fig.width=12, fig.height=7.5}
+gravity_plot_data <- gravity_data %>%
+  mutate(
+    Log_Actual = log(Total_Revenue),
+    Log_Pred = predict(gravity_model),
+    Residual = Log_Actual - Log_Pred,
+    Status = ifelse(Residual >= 0,
+                    "Overperforming (Strong Presence / B2B)",
+                    "Underperforming (Growth Opportunity)")
+  )
+
+ggplot(gravity_plot_data, aes(x = Log_Pred, y = Log_Actual, color = Status)) +
+  geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "gray35", linewidth = 0.8) +
+  geom_point(size = 3.2, alpha = 0.85) +
+  geom_text_repel(aes(label = Country), size = 3.2, max.overlaps = 20, show.legend = FALSE) +
+  scale_color_manual(values = c(
+    "Overperforming (Strong Presence / B2B)" = "#1F77B4",
+    "Underperforming (Growth Opportunity)" = "#D62728"
+  )) +
+  labs(
+    title = "Gravity Model: Actual vs. Predicted International Revenue (Log Scale)",
+    subtitle = "Predicted by Distance from UK, GDP per capita & Population (2010) | Dashed line = Expected Benchmark",
+    x = "Predicted Log Revenue (Model Benchmark)",
+    y = "Actual Log Revenue",
+    color = "Market Position"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold", size = 13.5),
+    plot.subtitle = element_text(color = "gray35", size = 9.5)
+  )
+```
+
+---
+
+## 6. Strategic Recommendations & Limitations
+
+### Actionable Business Recommendations
+1. **Target High-Potential European Neighbors:** **Belgium** stands out as the largest immediate growth gap—matching the Netherlands and France in predicted benchmark potential while trailing substantially in actual revenue. **Norway, Switzerland, Italy, and Austria** represent additional high-income, low-distance markets operating below model expectations.
+2. **Protect & Replicate B2B Anchors:** **Netherlands, EIRE, and Australia** consistently outperform macroeconomic benchmarks. Account management should prioritize retaining these wholesale relationships during Q1 when seasonal UK and German demand drops by 50–62%.
+3. **Align Inventory & Cash-Flow Planning:** Because core European markets experience a 40–62% revenue contraction immediately after December 25, seasonal inventory procurement should taper earlier in Q4, particularly for markets with earlier wholesale ordering cycles like EIRE and Spain.
+
+### Methodological Limitations
+* **Sample Size & Cross-Sectional Scope:** The gravity regression relies on $N = 34$ destination countries observed in a single cross-section; estimates should be interpreted as strong structural associations and benchmarking signals rather than causal parameters.
+* **Omitted Variables:** Positive residuals in **EIRE, Australia, and South Africa** likely reflect unobserved institutional factors such as a shared English language, Commonwealth commercial ties, and concentrated wholesale (B2B) accounts, while negative residuals in the **USA and Canada** may reflect customs friction and transatlantic shipping costs.
